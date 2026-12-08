@@ -127,7 +127,7 @@ function Reports() {
     "monthly" | "yearly" | null
   >(null);
   const { toast } = useToast();
-  const { token } = useAuth();
+  const { authFetch } = useAuth();
 
   const downloadReport = async (type: "monthly" | "yearly") => {
     setIsDownloading(type);
@@ -141,9 +141,7 @@ function Reports() {
         params.append("month", selectedMonth.toString());
       }
 
-      const response = await fetch(`/api/reports/generate?${params}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const response = await authFetch(`/api/reports/generate?${params}`);
 
       if (!response.ok) {
         throw new Error("Failed to generate report");

@@ -33,7 +33,7 @@ import {
 } from "@/lib/holidays";
 
 function Settings() {
-  const { user, token, login, avatar, setAvatar } = useAuth();
+  const { user, token, login, avatar, setAvatar, authFetch } = useAuth();
   const { toast } = useToast();
 
   // Profile photo: the user crops it in the browser, then it is resized and
@@ -72,11 +72,10 @@ function Settings() {
     setIsSavingPhoto(true);
     try {
       const image = await cropToAvatarDataUrl(cropSrc, area);
-      const res = await fetch("/api/settings/avatar", {
+      const res = await authFetch("/api/settings/avatar", {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ image }),
       });
@@ -101,9 +100,8 @@ function Settings() {
     setPhotoError(null);
     setIsSavingPhoto(true);
     try {
-      const res = await fetch("/api/settings/avatar", {
+      const res = await authFetch("/api/settings/avatar", {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -154,11 +152,10 @@ function Settings() {
 
     setIsSavingProfile(true);
     try {
-      const res = await fetch("/api/settings/profile", {
+      const res = await authFetch("/api/settings/profile", {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           name: profileName.trim(),
@@ -208,15 +205,14 @@ function Settings() {
   const loadHolidays = useCallback(async () => {
     if (!token) return;
     try {
-      const res = await fetch("/api/settings/holidays", {
-        headers: { Authorization: `Bearer ${token}` },
+      const res = await authFetch("/api/settings/holidays", {
         cache: "no-store",
       });
       if (res.ok) setHolidays(normalizeHolidays(await res.json()));
     } catch {
       // Leave the list empty; adding still works.
     }
-  }, [token]);
+  }, [token, authFetch]);
 
   useEffect(() => {
     loadHolidays();
@@ -247,11 +243,10 @@ function Settings() {
     setHolidayError(null);
     setIsSavingHolidays(true);
     try {
-      const res = await fetch("/api/settings/holidays", {
+      const res = await authFetch("/api/settings/holidays", {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ holidays }),
       });
@@ -275,16 +270,14 @@ function Settings() {
   const loadSchedule = useCallback(async () => {
     if (!token) return;
     try {
-      const res = await fetch("/api/settings/schedule", {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await authFetch("/api/settings/schedule");
       if (res.ok) setSchedule((await res.json()) as WorkSchedule);
     } catch {
       // Keep the defaults on screen; saving still works.
     } finally {
       setIsLoadingSchedule(false);
     }
-  }, [token]);
+  }, [token, authFetch]);
 
   useEffect(() => {
     loadSchedule();
@@ -315,11 +308,10 @@ function Settings() {
 
     setIsSavingSchedule(true);
     try {
-      const res = await fetch("/api/settings/schedule", {
+      const res = await authFetch("/api/settings/schedule", {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(schedule),
       });
@@ -362,11 +354,10 @@ function Settings() {
 
     setIsSaving(true);
     try {
-      const res = await fetch("/api/auth/change-password", {
+      const res = await authFetch("/api/auth/change-password", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ currentPassword, newPassword }),
       });

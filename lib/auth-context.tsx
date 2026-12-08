@@ -5,9 +5,11 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
+import { useRouter } from "next/navigation";
 import type { UserPayload } from "@/types/api";
 
 interface AuthState {
@@ -25,27 +27,69 @@ interface AuthContextValue extends AuthState {
   setAvatar: (avatar: string | null) => void;
   login: (token: string, user: UserPayload) => void;
   logout: () => void;
+  /**
+   * `fetch` wrapper for authenticated API calls. Attaches the current bearer
+   * token and, on a 401 (expired/invalid session), logs out and sends the
+   * user to /login. Pages should use this instead of calling `fetch` with a
+   * hand-built Authorization header.
+   */
+  authFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 }
 
 const AVATAR_KEY = "avatar";
 
+/**
+ * True when a JWT is absent, unreadable, or past its `exp`. We only need the
+ * expiry claim, so we decode the payload locally rather than verifying the
+ * signature (the server still does that on every request). A token we cannot
+ * parse is treated as expired so a corrupt value never keeps the app "logged
+ * in" with a session the API will reject.
+ */
+export function isTokenExpired(token: string | null): boolean {
+  if (!token) return true;
+  try {
+    const payload = token.split(".")[1];
+    if (!payload) return true;
+    const json = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
+    const { exp } = JSON.parse(json) as { exp?: number };
+    if (typeof exp !== "number") return false; // no expiry claim: let it ride
+    return exp * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
+}
+
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const router = useRouter();
   const [state, setState] = useState<AuthState>({ token: null, user: null });
   const [hydrated, setHydrated] = useState(false);
   const [avatar, setAvatarState] = useState<string | null>(null);
 
+  // Always read the live token from a ref so authFetch never closes over a
+  // stale value between renders.
+  const tokenRef = useRef<string | null>(null);
+  tokenRef.current = state.token;
+
   // Read persisted auth after mount so server and first client render match.
+  // An expired token is discarded here (and wiped from storage) so the app
+  // never renders as "logged in" with a session the API will reject.
   useEffect(() => {
     try {
       const token = localStorage.getItem("token");
-      const userRaw = localStorage.getItem("user");
-      setState({
-        token,
-        user: userRaw ? (JSON.parse(userRaw) as UserPayload) : null,
-      });
-      setAvatarState(localStorage.getItem(AVATAR_KEY));
+      if (token && isTokenExpired(token)) {
+        localStorage.removeItem("token");
+        localStorage.removeItem("user");
+        localStorage.removeItem(AVATAR_KEY);
+      } else if (token) {
+        const userRaw = localStorage.getItem("user");
+        setState({
+          token,
+          user: userRaw ? (JSON.parse(userRaw) as UserPayload) : null,
+        });
+        setAvatarState(localStorage.getItem(AVATAR_KEY));
+      }
     } catch {
       // ignore malformed storage
     }
@@ -106,6 +150,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setState({ token: null, user: null });
   }, []);
 
+  const authFetch = useCallback(
+    async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const token = tokenRef.current;
+      const headers = new Headers(init.headers);
+      if (token) headers.set("Authorization", `Bearer ${token}`);
+
+      const res = await fetch(input, { ...init, headers });
+
+      // An expired or invalid session: drop it and send the user to login
+      // rather than leaving them on a page that silently fails every call.
+      if (res.status === 401) {
+        logout();
+        router.replace("/login");
+      }
+      return res;
+    },
+    [logout, router]
+  );
+
   return (
     <AuthContext.Provider
       value={{
@@ -116,6 +179,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAvatar,
         login,
         logout,
+        authFetch,
       }}
     >
       {children}

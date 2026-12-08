@@ -87,6 +87,16 @@ export function isLateArrival(checkInAt: Date, schedule: WorkSchedule): boolean 
 }
 
 /**
+ * How late a check-in was, in minutes. Arriving within the grace period is
+ * on time (0). Past the grace the whole delay counts from startTime — the
+ * same rule overtime uses — so 10:10 against 10:00 + 5 min grace is 10m late.
+ */
+export function getLateMinutes(checkInAt: Date, schedule: WorkSchedule): number {
+  if (!isLateArrival(checkInAt, schedule)) return 0;
+  return istMinutesOfDay(checkInAt) - timeToMinutes(schedule.startTime);
+}
+
+/**
  * Coerce whatever is stored on the user document into a usable schedule,
  * falling back field-by-field so a partial or malformed value can't break
  * check-in.

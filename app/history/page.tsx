@@ -43,6 +43,8 @@ import {
 } from "@/lib/attendance";
 import {
   DEFAULT_WORK_SCHEDULE,
+  formatTimeLabel,
+  getLateMinutes,
   getStandardHours,
   normalizeSchedule,
   type WorkSchedule,
@@ -121,10 +123,13 @@ const PINNED = "sticky left-0 z-10 shadow-[inset_-1px_0_0_#f1f5f9]";
 function StatusBadge({
   record,
   offLabel,
+  lateMinutes = 0,
 }: {
   record: AttendanceRecord;
   /** "Weekly off" or the holiday's name when the date is a paid day off. */
   offLabel: string | null;
+  /** How late the check-in was, shown next to a "Late" badge. */
+  lateMinutes?: number;
 }) {
   const dayType = record.dayType ?? "work";
   if (dayType !== "work" && dayType !== "wfh") {
@@ -164,6 +169,9 @@ function StatusBadge({
       }`}
     >
       {record.status}
+      {record.status === "late" && lateMinutes > 0 && (
+        <span className="ml-1 normal-case">· {formatDuration(lateMinutes)}</span>
+      )}
     </span>
   );
 }
@@ -180,7 +188,7 @@ function History() {
   const [schedule, setSchedule] = useState<WorkSchedule>(DEFAULT_WORK_SCHEDULE);
   const [holidays, setHolidays] = useState<Holiday[]>([]);
   const standardHours = getStandardHours(schedule);
-  const { token } = useAuth();
+  const { token, authFetch } = useAuth();
   const { toast } = useToast();
 
   // Inline editor: which date is open, and its working values.
@@ -233,9 +241,7 @@ function History() {
       });
       if (month !== "all") params.set("month", String(month));
 
-      const res = await fetch(`/api/reports/generate?${params}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await authFetch(`/api/reports/generate?${params}`);
       if (!res.ok) throw new Error("Request failed");
 
       const data = (await res.json()) as ReportData;
@@ -262,9 +268,7 @@ function History() {
       const params = new URLSearchParams({ year: String(year) });
       if (month !== "all") params.set("month", String(month));
 
-      const res = await fetch(`/api/attendance/history?${params}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await authFetch(`/api/attendance/history?${params}`);
       if (!res.ok) throw new Error("Request failed");
       setRecords((await res.json()) as AttendanceRecord[]);
     } catch {
@@ -277,7 +281,7 @@ function History() {
     } finally {
       setIsLoading(false);
     }
-  }, [token, year, month, toast]);
+  }, [token, year, month, toast, authFetch]);
 
   useEffect(() => {
     fetchHistory();
@@ -286,10 +290,7 @@ function History() {
   useEffect(() => {
     if (!token) return;
     let cancelled = false;
-    fetch("/api/settings/schedule", {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: "no-store",
-    })
+    authFetch("/api/settings/schedule", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((raw) => {
         if (!cancelled && raw) {
@@ -299,10 +300,7 @@ function History() {
       .catch(() => {
         // Keep the default day length; the table still renders.
       });
-    fetch("/api/settings/holidays", {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: "no-store",
-    })
+    authFetch("/api/settings/holidays", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((raw) => {
         if (!cancelled && raw) {
@@ -315,7 +313,7 @@ function History() {
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, authFetch]);
 
   const openEditor = (record: AttendanceRecord) => {
     setEditingDate(record.date);
@@ -331,11 +329,10 @@ function History() {
   const saveDay = async (date: string) => {
     setIsSaving(true);
     try {
-      const res = await fetch("/api/attendance/record", {
+      const res = await authFetch("/api/attendance/record", {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           date,
@@ -382,9 +379,9 @@ function History() {
     }
     setIsSaving(true);
     try {
-      const res = await fetch(
+      const res = await authFetch(
         `/api/attendance/record?date=${encodeURIComponent(date)}`,
-        { method: "DELETE", headers: { Authorization: `Bearer ${token}` } },
+        { method: "DELETE" },
       );
       if (!res.ok) {
         const data = await res.json();
@@ -409,6 +406,26 @@ function History() {
     splitHoursForDate(r.hoursWorked || 0, r.date, schedule, holidays);
   const totalRegular = completed.reduce((s, r) => s + splitFor(r).regular, 0);
   const totalOvertime = completed.reduce((s, r) => s + splitFor(r).overtime, 0);
+
+  /**
+   * Minutes late on a day already marked late. The stored status decides
+   * whether the day is late (so this agrees with the "Late days" count); the
+   * schedule's start time decides by how much, once past the grace period.
+   */
+  const lateMinutesFor = (r: AttendanceRecord): number => {
+    if (r.status !== "late" || !r.checkInTime) return 0;
+    const dayType = r.dayType ?? "work";
+    if (dayType !== "work" && dayType !== "wfh") return 0;
+    const checkIn = new Date(r.checkInTime);
+    if (Number.isNaN(checkIn.getTime())) return 0;
+    return getLateMinutes(checkIn, schedule);
+  };
+  const lateDays = records.filter((r) => r.status === "late").length;
+  const totalLateMinutes = records.reduce((s, r) => s + lateMinutesFor(r), 0);
+  const graceHint =
+    schedule.graceMinutes > 0
+      ? `${formatTimeLabel(schedule.startTime)} + ${schedule.graceMinutes} min grace`
+      : `${formatTimeLabel(schedule.startTime)}, no grace`;
 
   /** "Weekly off", the holiday's name, or null for a working day. */
   const offLabelFor = (dateKey: string): string | null => {
@@ -602,7 +619,17 @@ function History() {
     },
     {
       label: "Late days",
-      value: records.filter((r) => r.status === "late").length,
+      value: lateDays,
+      hint: graceHint,
+      tone: "text-amber-600",
+    },
+    {
+      label: "Late time",
+      value: totalLateMinutes > 0 ? formatDuration(totalLateMinutes) : "0m",
+      hint:
+        lateDays > 0
+          ? `Counted from ${formatTimeLabel(schedule.startTime)}`
+          : "On time every day",
       tone: "text-amber-600",
     },
     {
@@ -698,13 +725,11 @@ function History() {
       </div>
 
       {/* Summary */}
-      <div className="mb-5 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
-        {summary.map((s, i) => (
+      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-6">
+        {summary.map((s) => (
           <div
             key={s.label}
-            className={`rounded-2xl border border-gray-100 bg-white p-4 shadow-sm ${
-              i === summary.length - 1 ? "col-span-2 lg:col-span-1" : ""
-            }`}
+            className="rounded-2xl border border-gray-100 bg-white p-4 shadow-sm"
           >
             <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
               {s.label}
@@ -890,7 +915,11 @@ function History() {
                             {formatHours(record.hoursWorked)}
                           </td>
                           <td className={CELL}>
-                            <StatusBadge record={record} offLabel={offLabel} />
+                            <StatusBadge
+                              record={record}
+                              offLabel={offLabel}
+                              lateMinutes={lateMinutesFor(record)}
+                            />
                           </td>
                           <td className={`${CELL} text-right`}>
                             <button
@@ -953,7 +982,11 @@ function History() {
                     <td className={`${CELL} font-semibold text-gray-900`}>
                       {formatHours(totalHours)}
                     </td>
-                    <td colSpan={2} className={CELL} />
+                    <td className={`${CELL} text-xs font-semibold text-amber-700`}>
+                      {totalLateMinutes > 0 &&
+                        `${formatDuration(totalLateMinutes)} late`}
+                    </td>
+                    <td className={CELL} />
                   </tr>
                 </tfoot>
               </table>

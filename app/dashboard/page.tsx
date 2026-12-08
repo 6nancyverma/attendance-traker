@@ -167,7 +167,7 @@ function Dashboard() {
   const [isTogglingBreak, setIsTogglingBreak] = useState(false);
   const [now, setNow] = useState(() => new Date());
   const { toast } = useToast();
-  const { user, token } = useAuth();
+  const { user, token, authFetch } = useAuth();
 
   // Live clock and running timer.
   useEffect(() => {
@@ -178,21 +178,15 @@ function Dashboard() {
   const fetchData = useCallback(async () => {
     try {
       const [todayRes, statsRes] = await Promise.all([
-        fetch("/api/attendance/today", {
-          headers: { Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        }),
+        authFetch("/api/attendance/today", { cache: "no-store" }),
         // Dashboard stats cover the current month (IST); without a month the
         // API totals the whole year.
-        fetch(
+        authFetch(
           `/api/attendance/stats?${new URLSearchParams({
             year: String(istYearMonth().year),
             month: String(istYearMonth().month),
           })}`,
-          {
-            headers: { Authorization: `Bearer ${token}` },
-            cache: "no-store",
-          }
+          { cache: "no-store" }
         ),
       ]);
 
@@ -207,7 +201,7 @@ function Dashboard() {
     } finally {
       setIsLoading(false);
     }
-  }, [token]);
+  }, [token, authFetch]);
 
   useEffect(() => {
     fetchData();
@@ -218,9 +212,8 @@ function Dashboard() {
   const handleCheckIn = async () => {
     setIsCheckingIn(true);
     try {
-      const response = await fetch("/api/attendance/checkin", {
+      const response = await authFetch("/api/attendance/checkin", {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
       });
 
       if (!response.ok) {
@@ -253,9 +246,8 @@ function Dashboard() {
   const handleCheckOut = async () => {
     setIsCheckingOut(true);
     try {
-      const response = await fetch("/api/attendance/checkout", {
+      const response = await authFetch("/api/attendance/checkout", {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
       });
 
       if (!response.ok) {
@@ -288,11 +280,10 @@ function Dashboard() {
   const handleBreak = async (action: "start" | "end") => {
     setIsTogglingBreak(true);
     try {
-      const response = await fetch("/api/attendance/break", {
+      const response = await authFetch("/api/attendance/break", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ action }),
       });
